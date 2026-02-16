@@ -13,6 +13,9 @@ Learn which files Ralph creates, which ones you should customize, and how they w
 ### [Writing Effective Requirements](03-writing-requirements.md)
 Best practices for writing PROMPT.md, when to use specs/, and how fix_plan.md evolves during development. Includes good and bad examples.
 
+### [Troubleshooting Guide](04-troubleshooting.md)
+Common issues and solutions including exit detection problems, timeout issues, tool access errors, and circuit breaker debugging. Includes diagnostic commands and workarounds.
+
 ## Example Projects
 
 Check out the [examples/](../../examples/) directory for complete, realistic project configurations:
