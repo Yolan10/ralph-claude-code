@@ -50,6 +50,56 @@ embedded_exit_sig=$(echo "$ralph_status_block" | grep -i "^\*\*EXIT_SIGNAL:\|^EX
 
 ---
 
+### Known Issues
+
+#### Timeout Handler Missing (2026-02-16)
+
+**Status**: Documented, not yet implemented
+
+**Issue**: When a loop exceeds the 15-minute timeout, Ralph kills the Claude Code process without cleanup, logging, or graceful shutdown.
+
+**Symptoms**:
+- Ralph log ends abruptly with: `[INFO] 📺 Live output mode enabled - showing Claude Code streaming...`
+- No loop completion message
+- No exit message or reason
+- Process terminates silently
+- Partial work may be lost (if not committed)
+
+**Common Scenarios**:
+- Creating large expert profiles (15KB+)
+- Complex multi-file refactoring
+- Extensive WebSearch campaigns (30+ queries)
+- Large code generation tasks
+
+**Impact**: Makes debugging difficult as timeout appears like a crash with no error message.
+
+**Current Workaround**:
+Increase timeout in `~/.ralph/ralph_loop.sh`:
+```bash
+# Find line ~200:
+timeout 15m npx @anthropic/claude-code ...
+
+# Change to:
+timeout 30m npx @anthropic/claude-code ...
+```
+
+**Recommended Fix** (not yet implemented):
+Add timeout handler in `ralph_loop.sh`:
+```bash
+trap 'handle_timeout' SIGTERM
+
+handle_timeout() {
+    log_status "WARN" "Loop #$loop_count exceeded timeout"
+    # Graceful shutdown: save state, log timeout, cleanup
+    echo '{"status": "timeout", "timestamp": "..."}' > "$PROGRESS_FILE"
+    exit 0
+}
+```
+
+**Tracking**: See `docs/user-guide/04-troubleshooting.md` for full diagnostic guide.
+
+---
+
 ## [0.11.4] - 2024-02-15
 
 ### Added
