@@ -98,6 +98,16 @@ handle_timeout() {
 
 **Tracking**: See `docs/user-guide/04-troubleshooting.md` for full diagnostic guide.
 
+**Workaround Applied** (2026-02-16):
+Users experiencing timeout issues with large tasks (expert profiles 15KB+, complex refactoring, extensive WebSearch) can increase the timeout:
+
+```bash
+# Edit ~/.ralph/ralph_loop.sh line 51
+CLAUDE_TIMEOUT_MINUTES="${CLAUDE_TIMEOUT_MINUTES:-30}"  # Increased from 15
+```
+
+This provides 30 minutes per loop instead of 15 minutes, allowing completion of comprehensive documentation tasks without premature termination.
+
 ---
 
 ## [0.11.4] - 2024-02-15
