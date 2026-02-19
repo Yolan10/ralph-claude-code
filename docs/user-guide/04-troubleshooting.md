@@ -262,6 +262,67 @@ ralph --reset-circuit
 
 ---
 
+## Launching Ralph From Inside Claude Code
+
+### "Cannot be launched inside another Claude Code session" Error
+
+**Symptoms**:
+```
+Error: Claude Code cannot be launched inside another Claude Code session.
+Nested sessions share runtime resources and will crash all active sessions.
+To bypass this check, unset the CLAUDECODE environment variable.
+```
+
+**Cause**:
+Claude Code sets `CLAUDECODE=1` in its environment. All child processes — including tmux sessions created via Bash tool calls — inherit this variable. When Ralph tries to call `claude`, the binary sees `CLAUDECODE=1` and refuses.
+
+The naive fix `env -u CLAUDECODE ralph --monitor` **does not work** because `ralph --monitor` internally spawns additional tmux panes via `tmux new-session` + `tmux send-keys`. Those panes are created by the **tmux server**, which still has `CLAUDECODE=1` in scope from when it was originally started.
+
+**Solution — Create Your Own tmux Session + Use `--live`:**
+
+Instead of using `ralph --monitor` (which spawns tmux children), create the tmux session yourself and run `ralph --live` (same shell, no child tmux spawning):
+
+```bash
+# Launch Ralph in a clean tmux session
+tmux new-session -d -s ralph-live \
+  -c /path/to/your/project \
+  "bash --norc --noprofile -c 'unset CLAUDECODE; unset CLAUDE_CODE_ENTRYPOINT; ralph --live --calls 50 --timeout 30'"
+
+# Optionally add a monitor pane alongside it
+tmux split-window -h -t "ralph-live" \
+  -c /path/to/your/project \
+  "bash --norc --noprofile -c 'unset CLAUDECODE; ralph-monitor'"
+
+# Attach to watch it run
+tmux attach -t ralph-live
+```
+
+**Why `--live` instead of `--monitor`**:
+- `--monitor` calls `tmux new-session` + `tmux send-keys` internally, re-inheriting `CLAUDECODE=1` from the tmux server
+- `--live` runs the loop in the same shell where you already did `unset CLAUDECODE`, so the env stays clean all the way down to the `claude` subprocess
+
+**Flags explained**:
+- `--norc --noprofile` — prevents bash from re-reading `~/.bashrc` or `~/.bash_profile` which might re-export the variable
+- `unset CLAUDE_CODE_ENTRYPOINT` — clears a secondary env var also set by Claude Code CLI
+
+**Verify it works**:
+```bash
+# Check CLAUDECODE inside tmux (should be empty)
+bash -c "unset CLAUDECODE && claude --version"
+# → 2.x.xx (Claude Code)  ← success
+```
+
+**Reset state before launch** (recommended):
+```bash
+echo "" > .ralph/.claude_session_id
+echo '{"test_only_loops":[],"done_signals":[],"completion_indicators":[]}' > .ralph/.exit_signals
+```
+
+**Permanent Fix** (upstream Ralph issue):
+`ralph_loop.sh`'s `setup_tmux_session()` should prepend `unset CLAUDECODE;` to the `ralph_cmd` sent via `tmux send-keys`. Until that is merged, use the workaround above.
+
+---
+
 ## Known Issues
 
 ### Issue #1: Timeout Handler Missing
