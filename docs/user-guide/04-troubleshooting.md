@@ -262,6 +262,69 @@ ralph --reset-circuit
 
 ---
 
+## Loop Stops Silently After Several Iterations (OOM / Context Accumulation)
+
+### Symptoms
+
+- Ralph runs 3–6 loops successfully, then stops with no log entry
+- `ralph.log` shows the last loop *starting* but no "Completed Loop #N" entry
+- The loop log file is very large (3–5 MB) and ends with `message_stop` / `stop_reason: tool_use` but no `type: result`
+- An 8-hour (or longer) gap appears in `ralph.log` — the process simply died
+- All loops show `Resuming Claude session: <same-id>` in the log
+
+### Root Cause
+
+`CLAUDE_USE_CONTINUE=true` (the default) causes every loop to **resume the same Claude
+session**. In research-heavy phases that use WebFetch and WebSearch, each loop appends
+large amounts of text (PubMed abstracts, fetched HTML, research findings) to the shared
+conversation context. After 4–6 loops the context window is exhausted and/or the process
+is killed by the OS OOM (Out of Memory) killer mid-stream.
+
+The diagnostic tell: the final loop log ends with `stop_reason: tool_use` and `message_stop`
+but *no* `type: result` — the Claude API session died before it could return a result.
+
+### Fix — Disable Session Continuity
+
+In your project's `.ralphrc`:
+
+```bash
+# Prevents context accumulation across loops (Bug #9)
+CLAUDE_USE_CONTINUE=false
+```
+
+Each loop then starts a **fresh Claude session**. Ralph reads `@fix_plan.md` and
+`logs/activity.md` at the start of each loop to restore context from files — no session
+memory is needed.
+
+### Alternative: Short Session Expiry
+
+If you need some continuity (e.g., for coding tasks that benefit from shared context),
+set a short expiry so sessions don't accumulate across many loops:
+
+```bash
+CLAUDE_SESSION_EXPIRY_HOURS=1  # in .ralphrc
+```
+
+### Quick Workaround (Without Changing .ralphrc)
+
+Before each relaunch, manually reset the session:
+
+```bash
+echo "" > .ralph/.claude_session_id
+```
+
+This forces the next loop to start fresh even with `CLAUDE_USE_CONTINUE=true`.
+
+### When to Use Session Continuity
+
+| Phase Type | Recommended Setting |
+|------------|-------------------|
+| Code development (small files) | `CLAUDE_USE_CONTINUE=true` — context helps |
+| Research (WebFetch/WebSearch heavy) | `CLAUDE_USE_CONTINUE=false` — prevents OOM |
+| Mixed (code + research) | `CLAUDE_SESSION_EXPIRY_HOURS=1` |
+
+---
+
 ## Launching Ralph From Inside Claude Code
 
 ### "Cannot be launched inside another Claude Code session" Error
