@@ -9,6 +9,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+#### Bug #9: Session Context Accumulation Causes OOM Kill (2026-02-20)
+
+**Issue**: `CLAUDE_USE_CONTINUE=true` (default) caused all loops to resume the same Claude
+session. Research-heavy phases using WebFetch/WebSearch accumulated megabytes of context per
+loop. After 4–6 loops the OS OOM-killed the process mid-stream with no graceful exit logged.
+
+**Diagnostic tell**:
+- Final loop log ends with `stop_reason: tool_use` + `message_stop` but **no `type: result`**
+- No "Completed Loop #N" entry in `ralph.log` — process died inside `execute_claude_code`
+- All loops show `Resuming Claude session: <same-id>` — same session accumulated for hours
+- Multi-hour silent gap in `ralph.log` (process killed, unable to write cleanup)
+
+**Root cause**: No upper bound on how many times the same session could be resumed.
+A session covering 5 research loops with large WebFetch payloads easily exceeds the context
+window, causing either a Claude API error or an OOM kill of the streaming pipeline.
+
+**Fix** (`ralph_loop.sh`):
+
+Two new config variables (set in `.ralphrc` or environment):
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `CB_MAX_SESSION_LOOPS` | `3` | Auto-reset session after N consecutive resumes |
+| `MAX_SESSION_OUTPUT_MB` | `2` | Auto-reset if last loop output exceeded N MB |
+
+Auto-reset logic runs each loop before `execute_claude_code`. When triggered:
+1. Clears `.ralph/.claude_session_id`
+2. Logs `🔄 Auto-resetting Claude session: <reason>`
+3. The next loop starts a fresh session
+
+State is preserved in project files (`@fix_plan.md`, `logs/activity.md`, research files),
+so no context is lost — Ralph reads these at the start of each loop anyway.
+
+**Configuration**:
+```bash
+# In .ralphrc — tune for your phase type:
+CB_MAX_SESSION_LOOPS=3      # Default: reset after 3 resumes (good for research)
+CB_MAX_SESSION_LOOPS=10     # Higher: better for coding tasks with accumulated context
+CB_MAX_SESSION_LOOPS=0      # Disable loop-count check (rely on output size only)
+
+MAX_SESSION_OUTPUT_MB=2     # Default: reset if last loop output > 2MB
+MAX_SESSION_OUTPUT_MB=0     # Disable output-size check (rely on loop count only)
+
+# Or disable entirely (original behavior, risks OOM):
+CLAUDE_USE_CONTINUE=false   # Each loop always starts fresh
+```
+
+**Related**: Workaround `CLAUDE_USE_CONTINUE=false` in justice4panda `.ralphrc` (2026-02-20)
+**Documented in**: `docs/user-guide/04-troubleshooting.md` — "Loop Stops Silently" section
+
+---
+
 #### Response Analyzer EXIT_SIGNAL Detection Bug (2026-02-16)
 
 **Issue**: Response analyzer failed to correctly extract EXIT_SIGNAL from Claude's RALPH_STATUS output block, causing premature loop continuation or incorrect exit decisions.

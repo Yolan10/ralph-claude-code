@@ -41,6 +41,8 @@ _env_CLAUDE_OUTPUT_FORMAT="${CLAUDE_OUTPUT_FORMAT:-}"
 _env_CLAUDE_ALLOWED_TOOLS="${CLAUDE_ALLOWED_TOOLS:-}"
 _env_CLAUDE_USE_CONTINUE="${CLAUDE_USE_CONTINUE:-}"
 _env_CLAUDE_SESSION_EXPIRY_HOURS="${CLAUDE_SESSION_EXPIRY_HOURS:-}"
+_env_CB_MAX_SESSION_LOOPS="${CB_MAX_SESSION_LOOPS:-}"
+_env_MAX_SESSION_OUTPUT_MB="${MAX_SESSION_OUTPUT_MB:-}"
 _env_VERBOSE_PROGRESS="${VERBOSE_PROGRESS:-}"
 _env_CB_COOLDOWN_MINUTES="${CB_COOLDOWN_MINUTES:-}"
 _env_CB_AUTO_RESET="${CB_AUTO_RESET:-}"
@@ -64,6 +66,15 @@ RALPH_SESSION_HISTORY_FILE="$RALPH_DIR/.ralph_session_history"  # Session transi
 # Session expiration: 24 hours default balances project continuity with fresh context
 # Too short = frequent context loss; Too long = stale context causes unpredictable behavior
 CLAUDE_SESSION_EXPIRY_HOURS=${CLAUDE_SESSION_EXPIRY_HOURS:-24}
+
+# Bug #9 fix: Session auto-reset to prevent OOM kill from context accumulation
+# Research-heavy phases (WebFetch/WebSearch) accumulate MBs of context per loop.
+# After CB_MAX_SESSION_LOOPS consecutive resumes of the same session, the session
+# is auto-reset so the next loop starts fresh. State is preserved in project files.
+# Set CB_MAX_SESSION_LOOPS=0 to disable (equivalent to CLAUDE_USE_CONTINUE=false).
+CB_MAX_SESSION_LOOPS=${CB_MAX_SESSION_LOOPS:-3}
+# Also reset if last loop output exceeded this size (in MB). 0 = disabled.
+MAX_SESSION_OUTPUT_MB=${MAX_SESSION_OUTPUT_MB:-2}
 
 # Valid tool patterns for --allowed-tools validation
 # Tools can be exact matches or pattern matches with wildcards in parentheses
@@ -150,6 +161,8 @@ load_ralphrc() {
     [[ -n "$_env_VERBOSE_PROGRESS" ]] && VERBOSE_PROGRESS="$_env_VERBOSE_PROGRESS"
     [[ -n "$_env_CB_COOLDOWN_MINUTES" ]] && CB_COOLDOWN_MINUTES="$_env_CB_COOLDOWN_MINUTES"
     [[ -n "$_env_CB_AUTO_RESET" ]] && CB_AUTO_RESET="$_env_CB_AUTO_RESET"
+    [[ -n "$_env_CB_MAX_SESSION_LOOPS" ]] && CB_MAX_SESSION_LOOPS="$_env_CB_MAX_SESSION_LOOPS"
+    [[ -n "$_env_MAX_SESSION_OUTPUT_MB" ]] && MAX_SESSION_OUTPUT_MB="$_env_MAX_SESSION_OUTPUT_MB"
 
     RALPHRC_LOADED=true
     return 0
@@ -1465,7 +1478,11 @@ main() {
     init_session_tracking
 
     log_status "INFO" "Starting main loop..."
-    
+
+    # Bug #9 fix: track consecutive session resumes to prevent OOM from context accumulation
+    local consecutive_session_resumes=0
+    local last_loop_output_file=""
+
     while true; do
         loop_count=$((loop_count + 1))
 
@@ -1545,13 +1562,55 @@ main() {
             break
         fi
         
+        # Bug #9 fix: auto-reset session if it has been resumed too many times or
+        # if the last loop produced a very large output (both indicate context bloat).
+        # Research-heavy phases accumulate MBs of WebFetch/WebSearch content per loop;
+        # without reset the context fills up and the OS OOM-kills the process mid-stream.
+        if [[ "$CLAUDE_USE_CONTINUE" == "true" && -f "$CLAUDE_SESSION_FILE" ]]; then
+            local do_session_reset=false
+            local reset_reason=""
+
+            # Check consecutive resume count
+            if [[ $CB_MAX_SESSION_LOOPS -gt 0 && $consecutive_session_resumes -ge $CB_MAX_SESSION_LOOPS ]]; then
+                do_session_reset=true
+                reset_reason="consecutive_resumes_limit (${consecutive_session_resumes}/${CB_MAX_SESSION_LOOPS})"
+            fi
+
+            # Check last loop output size
+            if [[ "$do_session_reset" == "false" && $MAX_SESSION_OUTPUT_MB -gt 0 && -n "$last_loop_output_file" && -f "$last_loop_output_file" ]]; then
+                local output_bytes
+                output_bytes=$(wc -c < "$last_loop_output_file" 2>/dev/null || echo 0)
+                local output_mb=$(( output_bytes / 1048576 ))
+                if [[ $output_mb -ge $MAX_SESSION_OUTPUT_MB ]]; then
+                    do_session_reset=true
+                    reset_reason="output_size_limit (${output_mb}MB >= ${MAX_SESSION_OUTPUT_MB}MB)"
+                fi
+            fi
+
+            if [[ "$do_session_reset" == "true" ]]; then
+                log_status "WARN" "🔄 Auto-resetting Claude session: $reset_reason (Bug #9 protection)"
+                rm -f "$CLAUDE_SESSION_FILE"
+                consecutive_session_resumes=0
+            fi
+        fi
+
         # Update status
         local calls_made=$(cat "$CALL_COUNT_FILE" 2>/dev/null || echo "0")
         update_status "$loop_count" "$calls_made" "executing" "running"
-        
+
+        # Track current loop's output file for size check next iteration
+        last_loop_output_file="$LOG_DIR/claude_output_$(date '+%Y-%m-%d_%H-%M-%S').log"
+
         # Execute Claude Code
         execute_claude_code "$loop_count"
         local exec_result=$?
+
+        # Track session resume count for Bug #9 protection
+        if [[ -f "$CLAUDE_SESSION_FILE" ]]; then
+            consecutive_session_resumes=$((consecutive_session_resumes + 1))
+        else
+            consecutive_session_resumes=0
+        fi
         
         if [ $exec_result -eq 0 ]; then
             update_status "$loop_count" "$(cat "$CALL_COUNT_FILE")" "completed" "success"
